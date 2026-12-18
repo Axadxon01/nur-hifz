@@ -1,0 +1,20 @@
+<!DOCTYPE html><html lang="uz"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Nur Hifz admin</title>
+<style>body{font:15px system-ui;max-width:760px;margin:20px auto;padding:0 14px;background:#0a1224;color:#eef2fb}input,textarea,select,button{font:inherit;padding:8px;border-radius:8px;border:1px solid #27437a;background:#13213f;color:inherit}textarea{width:100%;min-height:110px}.r{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #27437a}.r span{flex:1}.ok{color:#5fd3b3}</style></head><body>
+<h1>Kontent boshqaruvi</h1><p>Admin tokenni kiriting (serverdagi ADMIN_TOKEN). Token brauzerda saqlanmaydi.</p>
+<input id="tk" type="password" placeholder="Admin token"> <select id="kd"><option>hadith</option><option>fiqh</option></select> <button onclick="load()">Yuklash</button>
+<div id="list"></div><h2>Yangi yozuv</h2>
+<input id="sl" placeholder="slug (masalan hadith-9001)"> <input id="ti" placeholder="Sarlavha">
+<textarea id="da" placeholder='JSON data. Hadis: {"id":"h9001","kind":"h","no":"9001","rawi":"...","tag":"...","kitob":"...","ar":"...","uz":"..."}'></textarea>
+<button onclick="add()">Qo'shish</button><p id="msg"></p>
+<script>
+const H=()=>({"Content-Type":"application/json","X-Admin-Token":document.getElementById("tk").value});
+const msg=t=>document.getElementById("msg").textContent=t;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function load(){const r=await fetch("/api/content?limit=500&kind="+document.getElementById("kd").value);const j=await r.json();
+ document.getElementById("list").innerHTML=j.items.map(c=>`<div class="r"><span>${esc(c.title)} <small>(${esc(c.slug)})</small> ${c.verified?'<b class="ok">✓ '+esc(c.verified_by)+'</b>':''}</span><button data-s="${esc(c.slug)}" data-v="${!c.verified}">${c.verified?"Bekor":"Tekshirildi"}</button><button data-d="${esc(c.slug)}">O'chirish</button></div>`).join("")}
+document.getElementById("list").onclick=async e=>{const b=e.target;if(b.dataset.s){const by=b.dataset.v==="true"?prompt("Kim tekshirdi (ism)?")||"":"";if(b.dataset.v==="true"&&!by)return;
+ const r=await fetch("/api/admin/content/"+b.dataset.s+"/verify",{method:"POST",headers:H(),body:JSON.stringify({verified:b.dataset.v==="true",by})});msg(r.ok?"Saqlandi":"Xato "+r.status);load()}
+ if(b.dataset.d&&confirm("O'chirilsinmi?")){const r=await fetch("/api/admin/content/"+b.dataset.d,{method:"DELETE",headers:H()});msg(r.ok?"O'chirildi":"Xato "+r.status);load()}};
+async function add(){let data;try{data=JSON.parse(document.getElementById("da").value)}catch(e){return msg("JSON noto'g'ri")}
+ const r=await fetch("/api/admin/content",{method:"POST",headers:H(),body:JSON.stringify({kind:document.getElementById("kd").value,slug:document.getElementById("sl").value,title:document.getElementById("ti").value,search:JSON.stringify(data),data})});msg(r.ok?"Qo'shildi":"Xato "+r.status+" "+await r.text());load()}
+</script></body></html>
