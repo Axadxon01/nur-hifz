@@ -21,3 +21,5 @@ services:
         sync: false
       - key: VAPID_SUBJECT
         value: mailto:axadxon.muhiddinov01@gmail.com
+      - key: BOT_TOKEN  # Telegram bot tokeni: faqat Render panelida kiriting, repoga yozmang
+        sync: false

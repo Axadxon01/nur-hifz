@@ -13,6 +13,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from . import push as P
+from . import tg as TG
 from .db import Base, SessionLocal, engine, get_db
 from .models import Content, Group, Member, Progress, PushSub, User
 from .security import RateLimit, hash_password, make_token, read_token, verify_password
@@ -25,14 +26,27 @@ auth_limit = RateLimit(10, 60)
 
 
 def seed():
+    rows = []
+    for f in sorted(SEED.glob("*.json")):
+        rows += json.loads(f.read_text(encoding="utf-8"))
+    hf = FRONTEND / "hadith1000.json"
+    if hf.is_file():
+        for h in json.loads(hf.read_text(encoding="utf-8")).get("items", []):
+            d = {"id": h["id"], "kind": "h", **{k: h[k] for k in ("no", "rawi", "tag", "kitob", "ar", "uz", "en") if k in h}}
+            rows.append({"kind": "hadith", "slug": h["id"], "title": h.get("tag", ""),
+                         "search": " ".join([h.get("uz", ""), h.get("en", ""), h.get("tag", ""), h.get("kitob", ""), h.get("rawi", "")]), "data": d})
     with SessionLocal() as db:
-        if db.scalar(select(Content.id).limit(1)):
-            return
-        for f in sorted(SEED.glob("*.json")):
-            for row in json.loads(f.read_text(encoding="utf-8")):
-                db.add(Content(kind=row["kind"], slug=row["slug"], title=row.get("title", ""),
-                               search=row.get("search", "").lower(), data=row["data"], verified=False))
-        db.commit()
+        have = set(db.scalars(select(Content.slug)).all())
+        n = 0
+        for row in rows:
+            if row["slug"] in have:
+                continue
+            have.add(row["slug"])
+            db.add(Content(kind=row["kind"], slug=row["slug"], title=row.get("title", ""),
+                           search=row.get("search", "").lower(), data=row["data"], verified=False))
+            n += 1
+        if n:
+            db.commit()
 
 
 async def push_loop():
@@ -49,6 +63,8 @@ async def push_loop():
 async def lifespan(app):
     Base.metadata.create_all(engine)
     seed()
+    if TG.ENABLED:
+        asyncio.create_task(asyncio.to_thread(lambda: print('telegram setup:', TG.setup())))
     task = asyncio.create_task(push_loop()) if P.ENABLED else None
     yield
     if task:
@@ -133,7 +149,7 @@ class SubIn(BaseModel):
 # ---------- api ----------
 @app.get("/api/health")
 def health():
-    return {"ok": True}
+    return {"ok": True, "telegram": TG.ENABLED}
 
 
 @app.post("/api/auth/register")
@@ -147,6 +163,41 @@ def register(b: Reg, req: Request, db: Session = Depends(get_db)):
     db.add(u)
     db.commit()
     return {"token": make_token(u.id), "user": user_out(u)}
+
+
+class TgIn(BaseModel):
+    init_data: str = Field(max_length=4096)
+
+
+@app.post("/api/auth/telegram")
+def auth_telegram(b: TgIn, req: Request, db: Session = Depends(get_db)):
+    if not TG.ENABLED:
+        raise HTTPException(503, "Telegram bot sozlanmagan")
+    if not auth_limit.ok("t" + ip(req)):
+        raise HTTPException(429, "Juda ko'p urinish. Biroz kuting")
+    tu = TG.verify_init_data(b.init_data)
+    if not tu:
+        raise HTTPException(401, "Telegram ma'lumoti yaroqsiz")
+    email = f"tg{tu['id']}@telegram.invalid"
+    u = db.scalar(select(User).where(User.email == email))
+    if not u:
+        name = (tu.get("first_name") or tu.get("username") or "Telegram")[:60]
+        u = User(email=email, name=name, pw_hash=hash_password(secrets.token_urlsafe(32)))
+        db.add(u)
+        db.commit()
+    return {"token": make_token(u.id), "user": user_out(u)}
+
+
+@app.post("/api/tg/webhook")
+async def tg_webhook(req: Request, x_telegram_bot_api_secret_token: str = Header(default="")):
+    if not TG.ENABLED or not secrets.compare_digest(x_telegram_bot_api_secret_token, TG.webhook_secret()):
+        raise HTTPException(403, "Ruxsat yo'q")
+    try:
+        upd = await req.json()
+    except Exception:
+        return {"ok": True}
+    await asyncio.to_thread(TG.handle_update, upd, FRONTEND)
+    return {"ok": True}
 
 
 @app.post("/api/auth/login")

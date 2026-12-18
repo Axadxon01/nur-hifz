@@ -5,7 +5,10 @@ from datetime import datetime, timezone
 os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(), "t.db")
 os.environ["ADMIN_TOKEN"] = "admintok"
 os.environ["JWT_SECRET"] = "x" * 40
-os.environ["FRONTEND_DIR"] = "/nonexistent"
+os.environ["FRONTEND_DIR"] = os.path.join(os.path.dirname(__file__), "..", "..", "frontend")
+os.environ["BOT_TOKEN"] = "123456:TEST-FAKE-TOKEN-NOT-REAL"
+os.environ.pop("PUBLIC_URL", None)
+os.environ.pop("RENDER_EXTERNAL_URL", None)
 
 import pytest
 from fastapi.testclient import TestClient
@@ -29,9 +32,9 @@ def reg(c, email, name="Ali", pw="parol12345"):
 
 
 def test_health_and_seed(c):
-    assert c.get("/api/health").json() == {"ok": True}
+    assert c.get("/api/health").json() == {"ok": True, "telegram": True}
     r = c.get("/api/content?kind=hadith&limit=100").json()
-    assert r["total"] == 35 and not r["items"][0]["verified"]
+    assert r["total"] == 1035 and not r["items"][0]["verified"]
     assert c.get("/api/content?kind=fiqh").json()["total"] == 13
 
 
@@ -135,3 +138,53 @@ def test_push_subscribe_and_schedule(c):
 
 def test_merge_unit():
     assert merge({}, sanitize({"xp": 5}))["xp"] == 5
+
+
+def _init(user, token="123456:TEST-FAKE-TOKEN-NOT-REAL", auth_date=None, tamper=False):
+    import hashlib, hmac, json, time, urllib.parse
+    d = {"auth_date": str(auth_date or int(time.time())), "query_id": "AAH", "user": json.dumps(user)}
+    chk = "\n".join(f"{k}={v}" for k, v in sorted(d.items()))
+    key = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    d["hash"] = hmac.new(key, chk.encode(), hashlib.sha256).hexdigest()
+    if tamper:
+        d["user"] = json.dumps({**user, "id": user["id"] + 1})
+    return urllib.parse.urlencode(d)
+
+
+def test_hadith_1000_seeded_with_sources(c):
+    r = c.get("/api/content?kind=hadith&limit=500&offset=500").json()
+    assert r["total"] == 1035 and len(r["items"]) == 500
+    d = r["items"][0]["data"]
+    assert d["ar"] and d["uz"] and d["kitob"] and d["no"]
+    import json, os
+    j = json.load(open(os.path.join(os.environ["FRONTEND_DIR"], "hadith1000.json"), encoding="utf-8"))
+    assert j["count"] == 1000 == len(j["items"]) and j["src"]["url"].startswith("https://")
+    assert len({h["id"] for h in j["items"]}) == 1000
+
+
+def test_telegram_auth(c):
+    auth_limit.hits.clear()
+    u = {"id": 777001, "first_name": "Ali"}
+    r = c.post("/api/auth/telegram", json={"init_data": _init(u)})
+    assert r.status_code == 200 and r.json()["user"]["name"] == "Ali"
+    again = c.post("/api/auth/telegram", json={"init_data": _init(u)}).json()
+    assert again["user"]["id"] == r.json()["user"]["id"]
+    h = {"Authorization": "Bearer " + r.json()["token"]}
+    assert c.get("/api/me", headers=h).status_code == 200
+    assert c.post("/api/auth/telegram", json={"init_data": _init(u, tamper=True)}).status_code == 401
+    assert c.post("/api/auth/telegram", json={"init_data": _init(u, token="1:OTHER")}).status_code == 401
+    assert c.post("/api/auth/telegram", json={"init_data": _init(u, auth_date=1000)}).status_code == 401
+    assert c.post("/api/auth/telegram", json={"init_data": "garbage"}).status_code == 401
+
+
+def test_telegram_webhook_secret(c, monkeypatch):
+    from app import tg
+    sent = []
+    monkeypatch.setattr(tg, "call", lambda m, p: sent.append((m, p)) or {"ok": True})
+    upd = {"message": {"chat": {"id": 5}, "text": "/hadis"}}
+    assert c.post("/api/tg/webhook", json=upd).status_code == 403
+    assert c.post("/api/tg/webhook", json=upd, headers={"X-Telegram-Bot-Api-Secret-Token": "wrong"}).status_code == 403
+    ok = c.post("/api/tg/webhook", json=upd, headers={"X-Telegram-Bot-Api-Secret-Token": tg.webhook_secret()})
+    assert ok.status_code == 200 and sent and sent[0][0] == "sendMessage"
+    assert "Sahih al-Buxoriy" in sent[0][1]["text"] and "tekshirilmagan" in sent[0][1]["text"]
+    assert "TEST-FAKE" not in str(sent) and "TEST-FAKE" not in tg.webhook_secret()
