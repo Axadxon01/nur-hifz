@@ -1,8 +1,3 @@
-databases:
-  - name: nur-hifz-db
-    plan: free
-    databaseName: nurhifz
-
 services:
   - type: web
     name: nur-hifz
@@ -14,10 +9,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.7
-      - key: DATABASE_URL
-        fromDatabase:
-          name: nur-hifz-db
-          property: connectionString
+      - key: DATABASE_URL  # Postgres ulanish manzili (masalan Neon). Bo'sh bo'lsa vaqtinchalik SQLite ishlatiladi
+        sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: ADMIN_TOKEN

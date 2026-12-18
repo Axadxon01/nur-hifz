@@ -2,7 +2,7 @@ import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-url = os.getenv("DATABASE_URL", "sqlite:///./nur.db")
+url = os.getenv("DATABASE_URL") or "sqlite:///./nur.db"
 if url.startswith("postgres://"):
     url = "postgresql+psycopg://" + url[len("postgres://"):]
 elif url.startswith("postgresql://"):
